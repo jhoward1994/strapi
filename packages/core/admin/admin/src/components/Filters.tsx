@@ -43,33 +43,49 @@ interface FitlersContextValue {
 
 const [FiltersProvider, useFilters] = createContext<FitlersContextValue>('Filters');
 
-const isFilterBeingEdited = (
-  filter: Record<string, unknown>,
-  options: Filters.Filter[],
-  editingFilter: FilterFormData
-): boolean => {
-  const [attributeName] = Object.keys(filter);
-  if (attributeName !== editingFilter.name) return false;
+const getFilterDetails = (
+  filterEntry: Record<string, unknown>,
+  options: Filters.Filter[]
+): { name: string; operator: string; value: unknown } | null => {
+  const [name] = Object.keys(filterEntry);
+  const option = options.find((o) => o.name === name);
+  if (!option) {
+    return null;
+  }
 
-  const option = options.find(({ name }) => name === attributeName);
-  if (!option) return false;
-
-  const { type, mainField } = option;
   const operatorObj =
-    type === 'relation'
-      ? (filter[attributeName] as Record<string, unknown>)?.[mainField?.name ?? 'id']
-      : (filter[attributeName] as Record<string, unknown>);
-  if (typeof operatorObj !== 'object' || operatorObj === null) return false;
-  const entries = Object.keys(operatorObj);
-  if (entries.length === 0) return false;
-  const operator = entries[0];
-  const filterValue = (operatorObj as Record<string, unknown>)[operator];
+    option.type === 'relation'
+      ? (filterEntry[name] as Record<string, unknown>)?.[option.mainField?.name ?? 'id']
+      : filterEntry[name];
 
-  if (operator !== editingFilter.filter) return false;
-  if (FILTERS_WITH_NO_VALUE.includes(editingFilter.filter)) return true;
-  const decodedFilterValue =
-    typeof filterValue === 'string' ? decodeURIComponent(filterValue) : filterValue;
-  return decodedFilterValue === editingFilter.value;
+  if (typeof operatorObj !== 'object' || operatorObj === null) {
+    return null;
+  }
+
+  const [operator] = Object.keys(operatorObj as Record<string, unknown>);
+  if (!operator) {
+    return null;
+  }
+
+  return { name, operator, value: (operatorObj as Record<string, unknown>)[operator] };
+};
+
+const isFilterMatch = (
+  filterEntry: Record<string, unknown>,
+  options: Filters.Filter[],
+  target: FilterFormData
+): boolean => {
+  const details = getFilterDetails(filterEntry, options);
+  if (!details || details.name !== target.name || details.operator !== target.filter) {
+    return false;
+  }
+  if (FILTERS_WITH_NO_VALUE.includes(target.filter)) {
+    return true;
+  }
+
+  const decoded =
+    typeof details.value === 'string' ? decodeURIComponent(details.value) : details.value;
+  return decoded === target.value;
 };
 
 interface RootProps
@@ -169,16 +185,7 @@ const PopoverImpl = ({ zIndex }: { zIndex?: number }) => {
   const setEditingFilter = useFilters('Popover', ({ setEditingFilter }) => setEditingFilter);
 
   const initialValues = React.useMemo(() => {
-    return editingFilter
-      ? {
-          name: editingFilter.name,
-          filter: editingFilter.filter,
-          value: editingFilter.value,
-        }
-      : {
-          name: options[0]?.name,
-          filter: BASE_FILTERS[0].value,
-        };
+    return editingFilter ?? { name: options[0]?.name, filter: BASE_FILTERS[0].value };
   }, [editingFilter, options]);
 
   if (options.length === 0) {
@@ -232,7 +239,7 @@ const PopoverImpl = ({ zIndex }: { zIndex?: number }) => {
       ? {
           ...query.filters,
           $and: existingFilters.map((filter) =>
-            isFilterBeingEdited(filter, options, editingFilter) ? newFilterEntry : filter
+            isFilterMatch(filter, options, editingFilter) ? newFilterEntry : filter
           ),
         }
       : {
@@ -394,36 +401,17 @@ const List = () => {
   const options = useFilters('List', ({ options }) => options);
 
   const handleClick = (data: FilterFormData) => {
-    /**
-     * Check the name, operator and value to see if it already exists in the query
-     * if it does, remove it.
-     */
     const nextFilters = (query?.filters?.$and ?? []).filter((filter) => {
-      const [attributeName] = Object.keys(filter);
-      if (attributeName !== data.name) {
+      const details = getFilterDetails(filter, options);
+      if (!details) {
         return true;
       }
 
-      const { type, mainField } = options.find(({ name }) => name === attributeName)!;
-
-      if (type === 'relation') {
-        const filterObj = filter[attributeName][mainField?.name ?? 'id'];
-
-        if (typeof filterObj === 'object') {
-          const [operator] = Object.keys(filterObj);
-          const value = filterObj[operator];
-
-          return !(operator === data.filter && value === data.value);
-        }
-
-        return true;
-      } else {
-        const filterObj = filter[attributeName];
-        const [operator] = Object.keys(filterObj);
-        const value = filterObj[operator];
-
-        return !(operator === data.filter && value === data.value);
-      }
+      return !(
+        details.name === data.name &&
+        details.operator === data.filter &&
+        details.value === data.value
+      );
     });
 
     setQuery({ filters: { $and: nextFilters }, page: 1 });
@@ -510,23 +498,17 @@ const AttributeTag = ({
   const setOpen = useFilters('AttributeTag', ({ setOpen }) => setOpen);
   const setEditingFilter = useFilters('AttributeTag', ({ setEditingFilter }) => setEditingFilter);
 
-  const handleRemoveClick = (e: React.MouseEvent) => {
-    e.stopPropagation();
-    onClick({ name, value, filter: operator });
-  };
-
-  const handleEditClick = (e: React.MouseEvent) => {
-    e.stopPropagation();
-    const decodedValue = FILTERS_WITH_NO_VALUE.includes(operator)
-      ? undefined
-      : decodeURIComponent(value);
-
+  const handleEdit = () => {
     setEditingFilter({
       name,
       filter: operator,
-      value: decodedValue,
+      value: FILTERS_WITH_NO_VALUE.includes(operator) ? undefined : decodeURIComponent(value),
     });
     setOpen(true);
+  };
+
+  const handleRemove = () => {
+    onClick({ name, value, filter: operator });
   };
 
   const type = mainField?.type ? mainField.type : filter.type;
@@ -579,13 +561,11 @@ const AttributeTag = ({
   })} ${operator !== '$null' && operator !== '$notNull' ? formattedValue : ''}`;
 
   return (
-    <Box style={{ display: 'inline-block' }}>
-      <Tag padding={1} onClick={handleRemoveClick} style={{ cursor: 'pointer' }} icon={<Cross />}>
-        <Flex alignItems="center" gap={1} onClick={handleEditClick}>
-          {content}
-        </Flex>
-      </Tag>
-    </Box>
+    <Tag padding={1} onClick={handleRemove} icon={<Cross />} label={content}>
+      <Box tag="span" onClick={handleEdit} cursor="pointer">
+        {content}
+      </Box>
+    </Tag>
   );
 };
 
