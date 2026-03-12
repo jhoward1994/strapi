@@ -310,8 +310,7 @@ const PopoverImpl = ({ zIndex }: { zIndex?: number }) => {
                 ))}
                 {filter &&
                 formValues.filter &&
-                formValues.filter !== '$null' &&
-                formValues.filter !== '$notNull' ? (
+                !FILTERS_WITH_NO_VALUE.includes(formValues.filter) ? (
                   <Input
                     {...filter}
                     label={null}
@@ -424,61 +423,32 @@ const List = () => {
   return (
     <>
       {query?.filters?.$and?.map((queryFilter) => {
-        const [attributeName] = Object.keys(queryFilter);
-        const filter = options.find(({ name }) => name === attributeName);
-        const filterObj = queryFilter[attributeName];
-
-        if (!filter || typeof filterObj !== 'object' || filterObj === null) {
+        const details = getFilterDetails(queryFilter, options);
+        if (!details || typeof details.value === 'object') {
           return null;
         }
 
-        if (filter.type === 'relation') {
-          const modelFilter = filterObj[filter.mainField?.name ?? 'id'];
-
-          if (typeof modelFilter === 'object') {
-            const [operator] = Object.keys(modelFilter);
-            const value = modelFilter[operator];
-            return (
-              <AttributeTag
-                key={`${attributeName}-${operator}-${value}`}
-                {...filter}
-                onClick={handleClick}
-                operator={operator}
-                value={value}
-              />
-            );
-          }
-
+        const filter = options.find(({ name }) => name === details.name);
+        if (!filter) {
           return null;
-        } else {
-          const [operator] = Object.keys(filterObj);
-          const value = filterObj[operator];
-
-          /**
-           * Something has gone wrong here, because the attribute is not a relation
-           * but we have a nested filter object.
-           */
-          if (typeof value === 'object') {
-            return null;
-          }
-
-          return (
-            <AttributeTag
-              key={`${attributeName}-${operator}-${value}`}
-              {...filter}
-              onClick={handleClick}
-              operator={operator}
-              value={value}
-            />
-          );
         }
+
+        return (
+          <AttributeTag
+            key={`${details.name}-${details.operator}-${details.value}`}
+            {...filter}
+            onRemove={handleClick}
+            operator={details.operator}
+            value={String(details.value)}
+          />
+        );
       })}
     </>
   );
 };
 
 interface AttributeTagProps extends Filters.Filter {
-  onClick: (data: FilterFormData) => void;
+  onRemove: (data: FilterFormData) => void;
   operator: string;
   value: string;
 }
@@ -488,7 +458,7 @@ const AttributeTag = ({
   label,
   mainField,
   name,
-  onClick,
+  onRemove,
   operator,
   options,
   value,
@@ -508,7 +478,7 @@ const AttributeTag = ({
   };
 
   const handleRemove = () => {
-    onClick({ name, value, filter: operator });
+    onRemove({ name, value, filter: operator });
   };
 
   const type = mainField?.type ? mainField.type : filter.type;
@@ -555,10 +525,13 @@ const AttributeTag = ({
       : value;
   }
 
-  const content = `${label} ${formatMessage({
+  const operatorLabel = formatMessage({
     id: `components.FilterOptions.FILTER_TYPES.${operator}`,
     defaultMessage: operator,
-  })} ${operator !== '$null' && operator !== '$notNull' ? formattedValue : ''}`;
+  });
+  const content = FILTERS_WITH_NO_VALUE.includes(operator)
+    ? `${label} ${operatorLabel}`
+    : `${label} ${operatorLabel} ${formattedValue}`;
 
   return (
     <Tag padding={1} onClick={handleRemove} icon={<Cross />} label={content}>
